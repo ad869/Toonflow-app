@@ -1,6 +1,6 @@
 ### 本机视频路由（最高优先级入口规则）
 
-本机只有一个视频模型家族：**ComfyUI 上的 MiniMax H3 + Pika Flex**（供应商 `comfyui`，模型 `h3Pika` 标准档、`h3PikaFast` 快速档）。本文件下方 PART A 中所有写“Seedance”“Seedance 2.0 / 2.5”的地方，一律按 **本机 H3** 理解。
+本机只有一个视频模型家族：**ComfyUI 上的 MiniMax H3 + Pika Flex**（供应商 `comfyui`，模型 `h3Pika` 标准档、`h3PikaFast` 快速档、`h3PikaUncensored` 无审查档（用户明确要求时才用）；另有 `seedvr2Upscale2K` 只用于把选定的成片超分到 2K）。本文件下方 PART A 中所有写“Seedance”“Seedance 2.0 / 2.5”的地方，一律按 **本机 H3** 理解。
 
 当同时满足以下两项时，自动进入本机视频执行态，不要求用户说出模型名或“提示词”：
 

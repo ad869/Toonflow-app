@@ -27,6 +27,7 @@
 | `apps/server/src/utils/mobileLink/index.ts` | `assertMobileLinkControl` 中 `!localSocket \|\| !localHost` 改为 `!(isTrustedNetworkRequest(req) \|\| localSocket && localHost)` | 设备互联有一套独立的本机判断 |
 | `apps/server/src/routes/workspaces/list.ts` | `root` 改为 `trustedBrowseRoot(req) ?? await …getWorkspaceRoot(req)` | 可信设备的目录选择器从 `TOONFLOW_BROWSE_ROOT` 开始浏览，而不是服务器工作区 |
 | `apps/server/src/routes/channel/community/getAdvertisements.ts` | 整个文件改为直接返回空广告 | 去掉首页页头横幅和侧栏推广，不再请求官方云端 |
+| `apps/server/src/lib/platform.ts` | `browserSupported` 增加 `\|\| process.env.TOONFLOW_BROWSER === "1"` | 服务器模式下开启 Agent 浏览器工具（上游只在桌面端和开发模式开启） |
 
 可信网络相关的逻辑都在 `local/server/trustedNetwork.ts` 中。上表中这几处上游文件改动只是调用它；未设置 `TOONFLOW_TRUSTED_NETWORKS` 时，行为与上游一致。
 
@@ -84,6 +85,7 @@ bun local/scripts/serve.ts
 | `TOONFLOW_SKIP_CLOUD_PROVIDERS` | `1` | 不自动重装上游的云端媒体供应商预置 |
 | `TOONFLOW_WEB_ROOT` | `build/web` | 前端静态资源 gzip 压缩，`/assets/*` 设为长期缓存。主 JS 包从 9.0 MB 降到 2.3 MB |
 | `TOONFLOW_GC_RSS_MB` | `512` | 常驻内存超过该值时主动完整 GC。实测连发两次 3×92 MB 参考视频，峰值从 1.28 GB 降到 741 MB，5 秒内回到约 200 MB |
+| `TOONFLOW_BROWSER` | `1` | 开启 Agent 的「操作浏览器」工具：在本机启动无头 Chrome/Edge，画面推送到网页，远程设备也能看到和操作。浏览器能访问本机服务（如 ComfyUI、Magpie），设为 `0` 即关闭 |
 
 其他说明：
 
@@ -140,6 +142,9 @@ bun local/scripts/sync.ts --install http://127.0.0.1:3000
   - 提示词写 `<Audio 1>: fully_copy` 表示直接用这段音频作对白并对口型。
   - **中途关键帧**：在参考模式下连入全部帧图，提示词中单独成行写 `@首帧 {{ref 1}}`、`@关键帧 1.5s {{ref 2}}`、`@尾帧 {{ref 3}}`。这时改走 fl2va，中途帧用 `MiniMaxH3AddGuide` 锚定（每段最多 7 张），与 hypit 的 `h3:FrameVideo` 做法一致。指令行会从提示词中去掉；每张连入的图都必须被指令用到。上游节点的首尾帧模式只能接 2 张图，所以关键帧走参考模式。
   - `h3PikaFast` 额外接 FastH3 的 SigmaShift、INT8 注意力和 VSA 稀疏注意力，与 `E:\comfyui\workflows\FastH3-*` 一致。
+  - 参考视频用 `VHS_LoadVideo` 转成 24 fps、宽 256，并截到成片帧数，与 `FastH3-Dance/33、34` 一致。之前整段原分辨率送入时，15 秒 720p 参考会在采样时显存溢出（16 GB 显卡）。
+- **无审查**（`h3PikaUncensored`）：与 `h3Pika` 同一套图，在 Pika LoRA 后再串一个 `LoraLoaderModelOnly`，可选 `HMNSFW-Extreme-Realism`（默认 0.8）或 `M3_Unlocked_V2`（默认 0.5），取自 `workflows/beauty/04_H3参考图_Pika_BF16_参考图生成视频_可选成人LoRA`。两个 LoRA 在 fl2va 和 ref2va 上都能加载；作者推荐的采样设置与 Pika 6 步 LCM 不同，效果以实际出片为准。
+- **超分 2K**（`seedvr2Upscale2K`）：参考模式只接一段视频，SeedVR2 3B 放大到短边 1440、长边不超过 2560，帧率和声音沿用原片。参数取自 `FastH3-Dance/33_Pika_参考视频动作_SeedVR2-2K`。超分在内存中保存全部帧，长片段占用的内存很大，所以只对定稿镜头使用。
 - **配音**：
   - `qwen3Tts`：选择音色或填写“声音描述”时为声音设计；接入参考音频时为克隆。
   - `drama3`：`library:` 开头的音色来自 ComfyUI 的 Drama3 音色库；克隆时必须填写参考音频的原文。

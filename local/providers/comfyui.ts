@@ -37,6 +37,15 @@ const music3 = {
   vae: "minimax_music3_dav.safetensors",
 };
 
+// “无审查”在 Pika LoRA 后再串一个成人 LoRA，取自本机 workflows/beauty/04（一次只开一个，强度为该工作流的起点值）。
+const uncensoredLoras: Record<string, { lora: string; strength: number }> = {
+  hmnsfw: { lora: "HMNSFW-Extreme-Realism.safetensors", strength: 0.8 },
+  unlocked: { lora: "M3_Unlocked_V2.safetensors", strength: 0.5 },
+};
+
+// SeedVR2 超分配方取自本机 workflows/FastH3-Dance/33_Pika_参考视频动作_SeedVR2-2K。
+const seedvr2 = { dit: "seedvr2_ema_3b_fp8_e4m3fn.safetensors", vae: "ema_vae_fp16.safetensors", shortSide: 1440, longSide: 2560 };
+
 // H3 以 768 短边出图；Toonflow 的比例映射到 Pika H3 Flex 支持的画布。
 const canvases: Record<string, [number, number]> = {
   "16:9": [1344, 768], "9:16": [768, 1344], "1:1": [1024, 1024],
@@ -276,6 +285,13 @@ async function videoGraph(context: ProviderContext, request: ReferencedVideoRequ
     "5": { class_type: "VAELoader", inputs: { vae_name: h3.audioVae } },
   };
   let model: [string, number] = ["2", 0];
+  if (request.model === "h3PikaUncensored") {
+    const choice = uncensoredLoras[String(request.other?.lora ?? "hmnsfw")];
+    if (!choice) throw new Error("无审查 LoRA 只能选 hmnsfw 或 unlocked");
+    const strength = Number(request.other?.strength) || choice.strength;
+    graph["9"] = { class_type: "LoraLoaderModelOnly", inputs: { model, lora_name: choice.lora, strength_model: strength } };
+    model = ["9", 0];
+  }
   if (fast) {
     // FastH3：与 workflows/FastH3-* 相同的 SigmaShift + INT8 注意力 + VSA 稀疏注意力。
     graph["6"] = { class_type: "MiniMaxH3SigmaShift", inputs: { model, shift_video: 12.0, shift_audio: 3.0 } };
@@ -337,10 +353,13 @@ async function videoGraph(context: ProviderContext, request: ReferencedVideoRequ
       graph[`${100 + index}`] = { class_type: "LoadImage", inputs: { image: await upload(context, image, signal) } };
       inputs[`ref_images.ref_image_${index}`] = [`${100 + index}`, 0];
     }
+    // 参考视频与本机验证过的工作流（FastH3-Dance/33、34）一致：转 24 fps、缩到宽 256、截到成片帧数。
+    // 原分辨率整段送入时，15 秒 720p 参考在 16 GB 显卡上采样即 OOM（本机实测）。
     for (const [index, video] of videos.entries()) {
-      graph[`${200 + index}`] = { class_type: "LoadVideo", inputs: { file: await upload(context, video, signal) } };
-      graph[`${210 + index}`] = { class_type: "GetVideoComponents", inputs: { video: [`${200 + index}`, 0] } };
-      inputs[`ref_videos.ref_video_${index}`] = [`${210 + index}`, 0];
+      graph[`${200 + index}`] = { class_type: "VHS_LoadVideo", inputs: {
+        video: await upload(context, video, signal), force_rate: h3.fps, custom_width: 256, custom_height: 0,
+        frame_load_cap: length, skip_first_frames: 0, select_every_nth: 1, format: "None" } };
+      inputs[`ref_videos.ref_video_${index}`] = [`${200 + index}`, 0];
     }
     for (const [index, audio] of audios.entries()) {
       graph[`${300 + index}`] = { class_type: "LoadAudio", inputs: { audio: await upload(context, audio, signal) } };
@@ -370,6 +389,29 @@ async function videoGraph(context: ProviderContext, request: ReferencedVideoRequ
   } satisfies Graph);
   if (withAudio) graph["41"] = { class_type: "VAEDecodeAudio", inputs: { samples: ["34", 0], vae: ["5", 0] } };
   return graph;
+}
+
+/** 超分 2K：输入一段已生成的视频，短边放大到 1440（长边不超过 2560），帧率和声音沿用原片。 */
+async function upscaleGraph(context: ProviderContext, request: ReferencedVideoRequest, signal: AbortSignal): Promise<Graph> {
+  const video = request.videos?.[0];
+  if (!video || request.videos!.length > 1 || request.images?.length || request.audios?.length || request.firstFrame || request.lastFrame) {
+    throw new Error("超分 2K 只接一段视频，不接图片和音频");
+  }
+  return {
+    "1": { class_type: "LoadVideo", inputs: { file: await upload(context, video, signal) } },
+    "2": { class_type: "GetVideoComponents", inputs: { video: ["1", 0] } },
+    "3": { class_type: "SeedVR2LoadDiTModel", inputs: {
+      model: seedvr2.dit, device: "cuda:0", blocks_to_swap: 24, swap_io_components: true, offload_device: "cpu", cache_model: false, attention_mode: "sdpa" } },
+    "4": { class_type: "SeedVR2LoadVAEModel", inputs: {
+      model: seedvr2.vae, device: "cuda:0", encode_tiled: true, encode_tile_size: 512, encode_tile_overlap: 64,
+      decode_tiled: true, decode_tile_size: 512, decode_tile_overlap: 64, tile_debug: "false", offload_device: "cpu", cache_model: false } },
+    "5": { class_type: "SeedVR2VideoUpscaler", inputs: {
+      image: ["2", 0], dit: ["3", 0], vae: ["4", 0], seed: seedOf(request), resolution: seedvr2.shortSide, max_resolution: seedvr2.longSide,
+      batch_size: 5, uniform_batch_size: true, color_correction: "wavelet", temporal_overlap: 2, prepend_frames: 2,
+      input_noise_scale: 0, latent_noise_scale: 0, offload_device: "cpu", enable_debug: false } },
+    "6": { class_type: "CreateVideo", inputs: { images: ["5", 0], fps: ["2", 2], audio: ["2", 1] } },
+    "7": { class_type: "SaveVideo", inputs: { video: ["6", 0], filename_prefix: "toonflow/seedvr2-2k", format: "mp4", "format.codec": "auto", codec: "auto" } },
+  };
 }
 
 /** Drama3 按台词长度估算 token：中日韩字约 0.3 秒，其他单词约 0.45 秒。 */
@@ -444,7 +486,9 @@ export default {
 
 视频、配音、音乐全部在本机 ComfyUI 上生成，不需要密钥。默认地址 \`http://127.0.0.1:8188\`。
 
-- **视频**：MiniMax H3 + Pika Flex。参考图/视频/音频生视频，或首尾帧生视频；768P、4–15 秒，可同时生成声音。提示词中的引用按 <Picture N>、<Video N>、<Audio N> 计数；写 “<Audio 1>: fully_copy” 表示直接用这段音频做对白并对口型。“快速”档使用 FastH3 VSA 稀疏注意力。
+- **视频**：MiniMax H3 + Pika Flex。参考图/视频/音频生视频，或首尾帧生视频；768P、4–15 秒，可同时生成声音。提示词中的引用按 <Picture N>、<Video N>、<Audio N> 计数；写 “<Audio 1>: fully_copy” 表示直接用这段音频做对白并对口型。“快速”档使用 FastH3 VSA 稀疏注意力，适合反复试镜头；“标准”档用于定稿。参考视频会转为 24 fps、宽 256，并截到成片长度。
+- **无审查**：与“标准”档相同，在 Pika LoRA 后再加一个成人 LoRA（HMNSFW V3 或 Unlocked M3，一次只用一个）。只用于虚构的成年角色，不要使用真人照片或未成年形象。
+- **超分 2K**：SeedVR2 把一段已选定的视频放大到短边 1440（长边最多 2560），帧率和声音沿用原片。只接一段视频，提示词和时长不起作用。耗时远长于生成本身，只用于定稿镜头。
 - **配音**：Qwen3-TTS 和 Drama3。选音色或在“声音描述”里写描述为声音设计；接入参考音频为克隆，需填写参考音频原文（Qwen3 可不填）。Drama3 的 library: 音色来自 ComfyUI 本地音色库。
 - **音乐**：MiniMax Music3，提示词写风格描述，歌词和时长在模型参数中填写。
 
@@ -453,7 +497,7 @@ ComfyUI 一次只执行一个任务，多个任务会排队；15 秒视频约需
   models: [
     {
       id: "h3Pika",
-      label: "MiniMax H3 · Pika Flex（本机）",
+      label: "H3 Pika 标准（本机 768P，定稿用）",
       type: "video",
       mode: ["text", "singleImage", "endFrameOptional", "startFrameOptional", ["imageReference:9", "videoReference:3", "audioReference:3"]],
       audio: "optional",
@@ -462,11 +506,35 @@ ComfyUI 一次只执行一个任务，多个任务会排队；15 秒视频约需
     },
     {
       id: "h3PikaFast",
-      label: "MiniMax H3 · Pika Flex 快速（本机 VSA）",
+      label: "H3 Pika 快速（本机 768P，试镜头用）",
       type: "video",
       mode: ["text", "singleImage", "endFrameOptional", "startFrameOptional", ["imageReference:9", "videoReference:3", "audioReference:3"]],
       audio: "optional",
       durationResolutionMap: [{ duration: [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], resolution: ["768P"] }],
+      rules: [{ type: "inputNumber", field: "seed", title: "种子（-1 为随机）", value: -1, props: { min: -1, precision: 0 } }],
+    },
+    {
+      id: "h3PikaUncensored",
+      label: "无审查（H3 Pika 本机 768P）",
+      type: "video",
+      mode: ["text", "singleImage", "endFrameOptional", "startFrameOptional", ["imageReference:9", "videoReference:3", "audioReference:3"]],
+      audio: "optional",
+      durationResolutionMap: [{ duration: [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], resolution: ["768P"] }],
+      rules: [
+        { type: "select", field: "lora", title: "LoRA", value: "hmnsfw", options: [
+          { label: "HMNSFW V3（写实）", value: "hmnsfw" },
+          { label: "Unlocked M3", value: "unlocked" },
+        ] },
+        { type: "inputNumber", field: "strength", title: "强度（0 为推荐值：HMNSFW 0.8、Unlocked 0.5）", value: 0, props: { min: 0, max: 1.5, step: 0.05, precision: 2 } },
+        { type: "inputNumber", field: "seed", title: "种子（-1 为随机）", value: -1, props: { min: -1, precision: 0 } },
+      ],
+    },
+    {
+      id: "seedvr2Upscale2K",
+      label: "SeedVR2 超分 2K（本机，接一段选定的视频）",
+      type: "video",
+      mode: [["videoReference:1"]],
+      durationResolutionMap: [{ duration: [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], resolution: ["2K"] }],
       rules: [{ type: "inputNumber", field: "seed", title: "种子（-1 为随机）", value: -1, props: { min: -1, precision: 0 } }],
     },
     {
@@ -518,7 +586,8 @@ ComfyUI 一次只执行一个任务，多个任务会排队；15 秒视频约需
   async generateVideo(request: ReferencedVideoRequest): Promise<MediaAsset[]> {
     // ACT: 15 秒片段单独约 24 分钟，另需等待队列中的其他任务，最多等待 3 小时。
     const signal = deadlineSignal(this, 180);
-    return submit(this, await videoGraph(this, request, signal), "video", 180, signal);
+    const graph = request.model === "seedvr2Upscale2K" ? await upscaleGraph(this, request, signal) : await videoGraph(this, request, signal);
+    return submit(this, graph, "video", 180, signal);
   },
   async generateAudio(request: AudioRequest): Promise<MediaAsset[]> {
     const signal = deadlineSignal(this, 60);

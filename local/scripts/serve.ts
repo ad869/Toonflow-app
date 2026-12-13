@@ -19,6 +19,8 @@ env.TOONFLOW_SKIP_CLOUD_PROVIDERS ??= "1";
 env.TOONFLOW_WEB_ROOT ??= resolve(root, "build/web");
 // 常驻内存超过 512 MB 时主动完整 GC，避免大参考素材的请求连续叠加（见 local/server/memoryWatch.ts）。
 env.TOONFLOW_GC_RSS_MB ??= "512";
+// 服务端就在这台装有 Chrome/Edge 的电脑上：开启 Agent 浏览器工具（无头浏览器，画面推送到网页）。
+env.TOONFLOW_BROWSER ??= "1";
 if (env.NODE_ENV === "dev") delete env.NODE_ENV;
 console.log(`可信网络：${env.TOONFLOW_TRUSTED_NETWORKS}；目录浏览根：${env.TOONFLOW_BROWSE_ROOT}`);
 

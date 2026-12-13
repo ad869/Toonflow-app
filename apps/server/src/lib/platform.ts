@@ -19,7 +19,7 @@ export function getRuntimePlatform() {
   return {
     os, development, desktop, mobile, local,
     nativeDevelopment,
-    browserSupported: desktop || development,
+    browserSupported: desktop || development || process.env.TOONFLOW_BROWSER === "1",
     // 独立 Linux 服务仍保留服务器工作区边界；桌面宿主始终限制 Host。
     requiresLocalHost: desktop || nativeDevelopment,
   };
